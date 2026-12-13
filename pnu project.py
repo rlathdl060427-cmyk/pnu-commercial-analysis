@@ -222,7 +222,11 @@ NEG_WORDS = {
 
 @st.cache_data(ttl=3600)
 def fetch_and_analyze_news():
-    queries = ["부산대 상권", "부산대 맛집", "부산대 공실", "장전동 상권"]
+    queries = [
+        "부산대 상권", "부산대 맛집", "부산대 공실", "장전동 상권",
+        "부산대 앞", "부산대 폐업", "부산대 대학로", "금정구 상권",
+        "장전동 맛집", "부산대 카페"
+    ]
     articles = []
     seen_titles = set()
 
