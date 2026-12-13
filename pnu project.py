@@ -256,13 +256,12 @@ def fetch_and_analyze_news():
 
     df_news = pd.DataFrame(articles)
     if df_news.empty:
-        return df_news, {}
+        return df_news
 
     kiwi = get_kiwi()
     stopwords = {"부산대", "부산", "상권", "장전동", "금정구", "대학가", "뉴스", "기자", "오늘", "최근", "지역", "곳", "등", "수", "것"}
 
-    pos_counts, neg_counts, scores, tokens_list = [], [], [], []
-    all_nouns = []
+    pos_counts, neg_counts, scores, tokens_display, all_tokens_per_row = [], [], [], [], []
 
     for title in df_news["제목"]:
         tokens = kiwi.tokenize(title)
@@ -280,16 +279,16 @@ def fetch_and_analyze_news():
         pos_counts.append(p_cnt)
         neg_counts.append(n_cnt)
         scores.append(score)
-        tokens_list.append(", ".join(nouns_verbs[:8]))
-        all_nouns.extend(nouns_verbs)
+        tokens_display.append(", ".join(nouns_verbs[:8]))
+        all_tokens_per_row.append(nouns_verbs)
 
     df_news["긍정키워드수"] = pos_counts
     df_news["부정키워드수"] = neg_counts
     df_news["감성점수"] = scores
-    df_news["추출키워드"] = tokens_list
+    df_news["추출키워드"] = tokens_display
+    df_news["전체토큰"] = all_tokens_per_row
 
-    word_freq = pd.Series(all_nouns).value_counts().to_dict() if all_nouns else {}
-    return df_news, word_freq
+    return df_news
 
 
 # ==========================================
@@ -359,28 +358,40 @@ if not trend_df.empty:
 else:
     final_df = merged_store.copy()
 
-# 뉴스 데이터 수집 및 조인
-news_df, word_freq = fetch_and_analyze_news()
+# 뉴스 데이터 수집 및 연도 필터링 + 조인
+news_df = fetch_and_analyze_news()
 if not news_df.empty:
-    news_col = "연도" if time_unit == "연도별" else "분기"
-    news_agg = news_df.groupby(news_col).agg(
-        뉴스건수=("제목", "count"),
-        평균감성점수=("감성점수", "mean")
-    ).reset_index()
-    news_agg["시기"] = news_agg[news_col].astype(str)
-    final_df = pd.merge(final_df, news_agg[["시기", "뉴스건수", "평균감성점수"]], on="시기", how="left")
+    filtered_news = news_df[news_df["연도"].between(year_range[0], year_range[1])].copy()
+    filtered_nouns = [tok for toks in filtered_news["전체토큰"] for tok in toks]
+    word_freq = pd.Series(filtered_nouns).value_counts().to_dict() if filtered_nouns else {}
+
+    if not filtered_news.empty:
+        news_col = "연도" if time_unit == "연도별" else "분기"
+        news_agg = filtered_news.groupby(news_col).agg(
+            뉴스건수=("제목", "count"),
+            평균감성점수=("감성점수", "mean")
+        ).reset_index()
+        news_agg["시기"] = news_agg[news_col].astype(str)
+        final_df = pd.merge(final_df, news_agg[["시기", "뉴스건수", "평균감성점수"]], on="시기", how="left")
+else:
+    filtered_news = pd.DataFrame()
+    word_freq = {}
 
 # --- 상단 KPI 카드 ---
 col1, col2, col3, col4 = st.columns(4)
 total_open = int(final_df["개업수"].sum())
 total_close = int(final_df["폐업수"].sum())
 net_diff = total_open - total_close
-avg_sent = round(news_df["감성점수"].mean(), 1) if not news_df.empty else 50.0
+avg_sent = round(filtered_news["감성점수"].mean(), 1) if not filtered_news.empty else 50.0
 
 col1.metric("선택 기간 총 개업 수", f"{total_open:,} 개소")
 col2.metric("선택 기간 총 폐업 수", f"{total_close:,} 개소")
 col3.metric("상권 순증감 (개업-폐업)", f"{net_diff:+,} 개소", delta=f"{net_diff:+,}")
-col4.metric("뉴스 평균 긍정 감성지수", f"{avg_sent} / 100점", help="50점 기준: 높을수록 긍정(회복·맛집), 낮을수록 부정(공실·침체)")
+col4.metric(
+    "뉴스 평균 긍정 감성지수",
+    f"{avg_sent} / 100점" if not filtered_news.empty else "데이터 없음",
+    help="50점 기준: 높을수록 긍정(회복·맛집), 낮을수록 부정(공실·침체)"
+)
 
 st.divider()
 
@@ -432,8 +443,10 @@ with tab1:
 
 # [탭 2] Kiwi 형태소 분석 기반 감성 분포 & 핵심 키워드 TOP 15 차트
 with tab2:
+    st.caption(f"※ 현재 선택된 분석 기간: **{year_range[0]}년 ~ {year_range[1]}년** (해당 기간에 발행된 뉴스 {len(filtered_news):,}건 기준)")
+
     # 관련 없는 키워드 실시간 제외 기능
-    default_exclude = "영수, 영숙, 교수, 대학, 개최, 자율, 살리"
+    default_exclude = "영수, 영숙, 교수, 대학, 개최, 자율, 살리, 현커, 탄생, 커플"
     exclude_input = st.text_input(
         "🚫 차트에서 제외할 키워드 입력 (쉼표로 구분하여 추가하면 즉시 반영됩니다)",
         value=default_exclude
@@ -444,34 +457,39 @@ with tab2:
         w: c for w, c in word_freq.items() if w not in user_stopwords
     }
 
-    c1, c2 = st.columns([1.1, 1])
+    if filtered_news.empty:
+        st.info(
+            f"선택하신 **{year_range[0]}년 ~ {year_range[1]}년** 기간에 수집된 뉴스 기사가 없습니다. "
+            "Google 뉴스 RSS는 최신 기사 위주로 제공되므로, 왼쪽 사이드바의 분석 연도 범위를 최근 연도까지 넓혀 주세요."
+        )
+    else:
+        c1, c2 = st.columns([1.1, 1])
 
-    with c1:
-        st.subheader("☁️ '부산대 상권·맛집' 뉴스 핵심 키워드 TOP 15")
-        if filtered_word_freq:
-            top_items = list(filtered_word_freq.items())[:15]
-            words = [w for w, c in top_items][::-1]
-            counts = [c for w, c in top_items][::-1]
+        with c1:
+            st.subheader("☁️ '부산대 상권·맛집' 뉴스 핵심 키워드 TOP 15")
+            if filtered_word_freq:
+                top_items = list(filtered_word_freq.items())[:15]
+                words = [w for w, c in top_items][::-1]
+                counts = [c for w, c in top_items][::-1]
 
-            fig_wc, ax_wc = plt.subplots(figsize=(7, 5))
-            bars = ax_wc.barh(words, counts, color="#2E86C1", alpha=0.85)
-            ax_wc.set_xlabel("출현 빈도 (회)")
-            ax_wc.set_title("뉴스 핵심 키워드 출현 빈도 TOP 15")
-            ax_wc.grid(axis="x", linestyle="--", alpha=0.4)
-            for bar, cnt in zip(bars, counts):
-                ax_wc.text(bar.get_width() + 0.2, bar.get_y() + bar.get_height()/2, f"{cnt}", va="center")
-            plt.tight_layout()
-            st.pyplot(fig_wc)
-        else:
-            st.warning("수집된 뉴스 텍스트가 부족하여 키워드 차트를 생성할 수 없습니다.")
+                fig_wc, ax_wc = plt.subplots(figsize=(7, 5))
+                bars = ax_wc.barh(words, counts, color="#2E86C1", alpha=0.85)
+                ax_wc.set_xlabel("출현 빈도 (회)")
+                ax_wc.set_title(f"뉴스 핵심 키워드 출현 빈도 TOP 15 ({year_range[0]}~{year_range[1]})")
+                ax_wc.grid(axis="x", linestyle="--", alpha=0.4)
+                for bar, cnt in zip(bars, counts):
+                    ax_wc.text(bar.get_width() + 0.2, bar.get_y() + bar.get_height()/2, f"{cnt}", va="center")
+                plt.tight_layout()
+                st.pyplot(fig_wc)
+            else:
+                st.warning("제외 키워드 적용 후 표시할 단어가 부족합니다.")
 
-    with c2:
-        st.subheader("🧭 Kiwi 형태소 기반 뉴스 긍·부정 감성 분포")
-        if not news_df.empty:
-            news_df["감성구분"] = news_df["감성점수"].apply(
+        with c2:
+            st.subheader("🧭 Kiwi 형태소 기반 뉴스 긍·부정 감성 분포")
+            filtered_news["감성구분"] = filtered_news["감성점수"].apply(
                 lambda s: "긍정(회복·활성화)" if s > 50 else ("부정(침체·공실)" if s < 50 else "중립")
             )
-            sent_counts = news_df["감성구분"].value_counts()
+            sent_counts = filtered_news["감성구분"].value_counts()
 
             fig_pie, ax_pie = plt.subplots(figsize=(6, 4.5))
             colors = {"긍정(회복·활성화)": "#2ECC71", "중립": "#95A5A6", "부정(침체·공실)": "#E74C3C"}
@@ -482,7 +500,7 @@ with tab2:
                 startangle=140,
                 colors=[colors.get(k, "#3498DB") for k in sent_counts.index]
             )
-            ax_pie.set_title(f"수집 뉴스 총 {len(news_df)}건 감성 비율")
+            ax_pie.set_title(f"수집 뉴스 총 {len(filtered_news)}건 감성 비율 ({year_range[0]}~{year_range[1]})")
             st.pyplot(fig_pie)
 
             top_keywords = pd.DataFrame(list(filtered_word_freq.items())[:10], columns=["핵심 키워드", "출현 빈도"])
@@ -502,6 +520,12 @@ with tab3:
         mime="text/csv"
     )
 
-    st.subheader("📰 수집된 뉴스 원문 및 Kiwi 감성 점수 상세")
-    if not news_df.empty:
-        st.dataframe(news_df[["발행일", "검색어", "제목", "감성점수", "추출키워드"]], use_container_width=True, hide_index=True)
+    st.subheader(f"📰 수집된 뉴스 원문 및 Kiwi 감성 점수 상세 ({year_range[0]}~{year_range[1]})")
+    if not filtered_news.empty:
+        st.dataframe(
+            filtered_news[["발행일", "검색어", "제목", "감성점수", "추출키워드"]],
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("선택된 기간에 해당하는 뉴스 원문이 없습니다.")
